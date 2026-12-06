@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self';">
   <title>ChristPortal • The Living Word Sanctuary</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -300,7 +301,7 @@
               <div class="breath-circle-container">
                 <div class="breath-circle" id="breath-circle">
                   <div class="breath-inner">
-                    <span class="timer-countdown" id="timer-display">10:00</span>
+                    <span class="timer-countdown" id="timer-display">05:00</span>
                     <span class="breath-guide-text" id="breath-guide-text">Be Still</span>
                   </div>
                 </div>
@@ -378,6 +379,8 @@
                 <button class="filter-pill" data-topic="The Living Word">The Living Word</button>
                 <button class="filter-pill" data-topic="Divine Love">Divine Love</button>
                 <button class="filter-pill" data-topic="Healing & Comfort">Healing & Comfort</button>
+                <button class="filter-pill" data-topic="Protection & Refuge">Protection &amp; Refuge</button>
+                <button class="filter-pill" data-topic="Forgiveness & Repentance">Forgiveness &amp; Repentance</button>
                 <button class="filter-pill" data-topic="Prayer & Devotion">Prayer & Devotion</button>
               </div>
             </div>
@@ -634,6 +637,54 @@
       </div>
     </div>
   </div>
+
+  <!-- Mark Prayer Answered / Testimony Modal (Replaces window.prompt) -->
+  <div class="sacred-modal-backdrop" id="modal-testimony">
+    <div class="sacred-modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">Stone of Remembrance</h3>
+        <button class="btn-modal-close" id="btn-close-testimony-modal">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-group">
+          <label>Praise God! Inscribe your testimony of how the Lord answered this prayer:</label>
+          <textarea id="testimony-body-input" class="sacred-textarea" rows="4" placeholder="Answered according to His abundant grace..."></textarea>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn-sacred-secondary" id="btn-cancel-testimony">Cancel</button>
+        <button class="btn-sacred-primary" id="btn-confirm-testimony">
+          <span>Record Testimony</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Confirmation Modal (Replaces blocking window.confirm) -->
+  <div class="sacred-modal-backdrop" id="modal-confirm">
+    <div class="sacred-modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title" id="confirm-modal-title">Confirm Action</h3>
+        <button class="btn-modal-close" id="btn-close-confirm-modal">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <p id="confirm-modal-message" style="color: var(--holy-white); font-size: 14px; line-height: 1.6;"></p>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn-sacred-secondary" id="btn-cancel-confirm">Cancel</button>
+        <button class="btn-sacred-primary" id="btn-accept-confirm">
+          <span id="confirm-modal-accept-label">Confirm</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-blocking Sanctuary Toast Container (Replaces blocking window.alert) -->
+  <div class="sanctuary-toast-container" id="sanctuary-toast-container" aria-live="polite"></div>
 
   <!-- Scripture Drawer / Verse Inspector -->
   <div class="scripture-drawer-backdrop" id="drawer-scripture">

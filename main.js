@@ -2,13 +2,28 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 
 // Enable audio and speech autoplay without requiring user gesture restrictions
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
 let activeOllamaRequest = null;
-let msEdgeTTSClient = null;
+
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function escapeXml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
 
 // User data persistence directory
 const userDataDir = path.join(app.getPath('userData'), 'ChristPortalData');
@@ -49,7 +64,7 @@ function createWindow() {
     frame: false, // Custom sacred frameless titlebar
     backgroundColor: '#07090e',
     show: false,
-    icon: path.join(__dirname, 'assets', 'icon.jpg'),
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -65,16 +80,21 @@ function createWindow() {
   });
 
   mainWindow.on('maximize', () => {
-    mainWindow.webContents.send('window:maximized-change', true);
+    sendToRenderer('window:maximized-change', true);
   });
 
   mainWindow.on('unmaximize', () => {
-    mainWindow.webContents.send('window:maximized-change', false);
+    sendToRenderer('window:maximized-change', false);
   });
 
-  // Open external links in user's default browser
+  // Open external links in user's default browser (http/https only)
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        shell.openExternal(url);
+      }
+    } catch (_) {}
     return { action: 'deny' };
   });
 }
@@ -137,14 +157,38 @@ ipcMain.handle('ollama:list-models', async (event, hostUrl = 'http://127.0.0.1:1
 
 // Ollama Chat Streaming via IPC
 ipcMain.handle('ollama:chat-stream', async (event, { hostUrl = 'http://127.0.0.1:11434', model, messages, options = {} }) => {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
+    let settled = false;
+    let doneSent = false;
+
+    const finish = (result) => {
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
+
+    const emitDone = (payload) => {
+      if (!doneSent) {
+        doneSent = true;
+        sendToRenderer('ollama:done', payload);
+      }
+    };
+
     try {
       if (activeOllamaRequest) {
+        activeOllamaRequest._aborted = true;
         try { activeOllamaRequest.destroy(); } catch (_) {}
         activeOllamaRequest = null;
       }
 
       const targetUrl = new URL('/api/chat', hostUrl);
+      if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+        throw new Error(`Unsupported Ollama URL protocol: ${targetUrl.protocol}`);
+      }
+
+      const isHttps = targetUrl.protocol === 'https:';
+      const transport = isHttps ? https : http;
       const postData = JSON.stringify({
         model: model,
         messages: messages,
@@ -154,8 +198,8 @@ ipcMain.handle('ollama:chat-stream', async (event, { hostUrl = 'http://127.0.0.1
 
       const reqOptions = {
         hostname: targetUrl.hostname,
-        port: targetUrl.port || 11434,
-        path: targetUrl.pathname,
+        port: targetUrl.port || (isHttps ? 443 : 80),
+        path: targetUrl.pathname + targetUrl.search,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -163,54 +207,91 @@ ipcMain.handle('ollama:chat-stream', async (event, { hostUrl = 'http://127.0.0.1
         }
       };
 
-      const req = http.request(reqOptions, (res) => {
+      const req = transport.request(reqOptions, (res) => {
         if (res.statusCode !== 200) {
-          resolve({ success: false, error: `Ollama returned HTTP status ${res.statusCode}` });
+          res.resume();
+          if (activeOllamaRequest === req) {
+            activeOllamaRequest = null;
+          }
+          const errMsg = `Ollama returned HTTP status ${res.statusCode}`;
+          if (!req._aborted) {
+            sendToRenderer('ollama:error', { error: errMsg });
+          }
+          finish({ success: false, error: errMsg });
           return;
         }
 
         let buffer = '';
+        const processLine = (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed.message && parsed.message.content) {
+              sendToRenderer('ollama:chunk', {
+                content: parsed.message.content,
+                done: parsed.done || false
+              });
+            }
+            if (parsed.done) {
+              emitDone({
+                total_duration: parsed.total_duration,
+                eval_count: parsed.eval_count,
+                eval_duration: parsed.eval_duration
+              });
+              finish({ success: true, completed: true });
+            }
+          } catch (e) {
+            // Ignore line parse error on partial chunks
+          }
+        };
+
         res.on('data', (chunk) => {
+          if (req._aborted) return;
           buffer += chunk.toString();
           const lines = buffer.split('\n');
           buffer = lines.pop(); // keep last incomplete chunk
 
           for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            try {
-              const parsed = JSON.parse(trimmed);
-              if (parsed.message && parsed.message.content) {
-                mainWindow.webContents.send('ollama:chunk', {
-                  content: parsed.message.content,
-                  done: parsed.done || false
-                });
-              }
-              if (parsed.done) {
-                mainWindow.webContents.send('ollama:done', {
-                  total_duration: parsed.total_duration,
-                  eval_count: parsed.eval_count,
-                  eval_duration: parsed.eval_duration
-                });
-                resolve({ success: true, completed: true });
-              }
-            } catch (e) {
-              // Ignore line parse error on partial chunks
-            }
+            processLine(line);
           }
         });
 
         res.on('end', () => {
-          activeOllamaRequest = null;
-          mainWindow.webContents.send('ollama:done', { done: true });
-          resolve({ success: true });
+          if (activeOllamaRequest === req) {
+            activeOllamaRequest = null;
+          }
+          if (!req._aborted) {
+            if (buffer && buffer.trim()) {
+              processLine(buffer);
+              buffer = '';
+            }
+            emitDone({ done: true });
+          }
+          finish({ success: !req._aborted, aborted: !!req._aborted });
+        });
+
+        res.on('error', (err) => {
+          if (activeOllamaRequest === req) {
+            activeOllamaRequest = null;
+          }
+          if (!req._aborted) {
+            sendToRenderer('ollama:error', { error: err.message });
+          }
+          finish({ success: false, aborted: !!req._aborted, error: err.message });
         });
       });
 
+      req._aborted = false;
+
       req.on('error', (err) => {
-        activeOllamaRequest = null;
-        mainWindow.webContents.send('ollama:error', { error: err.message });
-        resolve({ success: false, error: err.message });
+        if (activeOllamaRequest === req) {
+          activeOllamaRequest = null;
+        }
+        if (!req._aborted) {
+          sendToRenderer('ollama:error', { error: err.message });
+        }
+        finish({ success: false, aborted: !!req._aborted, error: err.message });
       });
 
       activeOllamaRequest = req;
@@ -218,13 +299,15 @@ ipcMain.handle('ollama:chat-stream', async (event, { hostUrl = 'http://127.0.0.1
       req.end();
     } catch (error) {
       activeOllamaRequest = null;
-      resolve({ success: false, error: error.message });
+      sendToRenderer('ollama:error', { error: error.message });
+      finish({ success: false, error: error.message });
     }
   });
 });
 
 ipcMain.handle('ollama:abort', () => {
   if (activeOllamaRequest) {
+    activeOllamaRequest._aborted = true;
     try {
       activeOllamaRequest.destroy();
     } catch (e) {}
@@ -260,19 +343,19 @@ ipcMain.handle('dialog:export-markdown', async (event, { defaultFilename = 'Lord
 
 // Natural Neural Spoken Word Voice (MsEdgeTTS)
 ipcMain.handle('tts:synthesize', async (event, { text, voice = 'en-US-RogerNeural', rate = '-8%', pitch = '-4Hz' }) => {
+  let tts = null;
   try {
     const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
-    if (!msEdgeTTSClient) {
-      msEdgeTTSClient = new MsEdgeTTS();
-    }
-    await msEdgeTTSClient.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = msEdgeTTSClient.toStream(text, {
+    tts = new MsEdgeTTS();
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const safeText = escapeXml(text || '');
+    const { audioStream } = tts.toStream(safeText, {
       rate: rate || '-8%',
       pitch: pitch || '-4Hz'
     });
 
     const chunks = [];
-    return new Promise((resolve) => {
+    return await new Promise((resolve) => {
       audioStream.on('data', chunk => chunks.push(chunk));
       audioStream.on('end', () => {
         const buffer = Buffer.concat(chunks);
@@ -285,6 +368,10 @@ ipcMain.handle('tts:synthesize', async (event, { text, voice = 'en-US-RogerNeura
     });
   } catch (err) {
     return { success: false, error: err.message };
+  } finally {
+    if (tts && typeof tts.close === 'function') {
+      try { tts.close(); } catch (_) {}
+    }
   }
 });
 

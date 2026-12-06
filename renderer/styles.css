@@ -2178,3 +2178,41 @@ body.sanctuary-focus-active .btn-exit-focus {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* Non-blocking Sanctuary Toast Notifications */
+.sanctuary-toast-container {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 380px;
+  pointer-events: none;
+}
+
+.sanctuary-toast {
+  background: rgba(14, 18, 28, 0.95);
+  border: 1px solid var(--gold-primary);
+  color: var(--holy-white);
+  padding: 12px 18px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.7), 0 0 18px var(--gold-glow);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
+  animation: fadeIn 0.2s ease;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.sanctuary-toast.toast-error {
+  border-color: #ef4444;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.7), 0 0 14px rgba(239, 68, 68, 0.35);
+}
+
+.sanctuary-toast.toast-hide {
+  opacity: 0;
+  transform: translateY(8px);
+}

@@ -116,6 +116,10 @@ class ChristPortalApp {
     this.candles = [];
     this.journalEntries = [];
     this.customSystemPrompt = '';
+    this.redLetterMode = true;
+    this.currentJournalFilter = 'all';
+    this.activeScriptureTopic = 'all';
+    this.activeScriptureQuery = '';
 
     // Audio & Natural Neural Voice
     this.speechSynthesis = window.speechSynthesis;
@@ -123,6 +127,7 @@ class ChristPortalApp {
     this.selectedVoice = null;
     this.selectedVoiceKey = 'en-US-RogerNeural'; // Elder Shepherd (Calming, Old, Wise)
     this.speechRate = 0.85; // Calm, reverent elder pacing
+    this.speechRequestId = 0;
     this.currentAudioElement = null;
     this.currentSpeakingBtn = null;
     this.activeUtterance = null;
@@ -143,6 +148,7 @@ class ChristPortalApp {
 
   async init() {
     this.bindWindowControls();
+    this.initModalsAndToasts();
     this.initCanvasParticles();
     this.initNavigation();
     this.initSanctuaryControls();
@@ -155,9 +161,150 @@ class ChristPortalApp {
     await this.loadPersistedData();
     await this.fetchOllamaModels();
     this.renderDailyDevotional();
-    this.renderScriptureCards();
+    this.renderScriptureCards(this.activeScriptureQuery, this.activeScriptureTopic);
+    this.checkCandleExpirations();
     this.renderCandles();
-    this.renderJournal();
+    this.renderJournal(this.currentJournalFilter);
+  }
+
+  // ==========================================================================
+  // SECURITY HELPERS, TOASTS & IN-APP MODALS
+  // ==========================================================================
+  escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  sanitizeHtmlToDocument(html) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+    const blockedTags = ['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta', 'form', 'base'];
+    blockedTags.forEach(tag => {
+      doc.body.querySelectorAll(tag).forEach(el => el.remove());
+    });
+
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT, null, false);
+    let el;
+    while ((el = walker.nextNode())) {
+      const attrs = Array.from(el.attributes);
+      for (const attr of attrs) {
+        const name = attr.name.toLowerCase();
+        const val = (attr.value || '').trim();
+        if (name.startsWith('on')) {
+          el.removeAttribute(attr.name);
+        } else if (['href', 'src', 'xlink:href', 'action', 'formaction'].includes(name)) {
+          const normalized = val.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+          if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:') || normalized.startsWith('data:text/html')) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      }
+    }
+    return doc;
+  }
+
+  showToast(message, type = 'info', duration = 3500) {
+    const container = document.getElementById('sanctuary-toast-container');
+    if (!container) return;
+
+    const toast = document.createElement('div');
+    toast.className = `sanctuary-toast${type === 'error' ? ' toast-error' : ''}`;
+    toast.textContent = message;
+    container.appendChild(toast);
+
+    setTimeout(() => {
+      toast.classList.add('toast-hide');
+      setTimeout(() => toast.remove(), 260);
+    }, duration);
+  }
+
+  initModalsAndToasts() {
+    this._confirmResolver = null;
+    this._testimonyCallback = null;
+
+    // Close modals and scripture drawer on backdrop click
+    const modalIds = ['modal-candle', 'modal-journal', 'modal-testimony', 'modal-confirm', 'drawer-scripture'];
+    modalIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('click', (e) => {
+          if (e.target === el) {
+            el.classList.remove('active');
+            if (id === 'modal-confirm' && this._confirmResolver) {
+              const res = this._confirmResolver;
+              this._confirmResolver = null;
+              res(false);
+            }
+          }
+        });
+      }
+    });
+
+    // Confirmation modal buttons
+    const confirmModal = document.getElementById('modal-confirm');
+    const closeConfirm = (accepted) => {
+      if (confirmModal) confirmModal.classList.remove('active');
+      if (this._confirmResolver) {
+        const res = this._confirmResolver;
+        this._confirmResolver = null;
+        res(accepted);
+      }
+    };
+    document.getElementById('btn-close-confirm-modal')?.addEventListener('click', () => closeConfirm(false));
+    document.getElementById('btn-cancel-confirm')?.addEventListener('click', () => closeConfirm(false));
+    document.getElementById('btn-accept-confirm')?.addEventListener('click', () => closeConfirm(true));
+
+    // Testimony modal buttons
+    const testimonyModal = document.getElementById('modal-testimony');
+    const closeTestimony = () => {
+      if (testimonyModal) testimonyModal.classList.remove('active');
+      this._testimonyCallback = null;
+    };
+    document.getElementById('btn-close-testimony-modal')?.addEventListener('click', closeTestimony);
+    document.getElementById('btn-cancel-testimony')?.addEventListener('click', closeTestimony);
+    document.getElementById('btn-confirm-testimony')?.addEventListener('click', () => {
+      const input = document.getElementById('testimony-body-input');
+      const testimony = input ? input.value.trim() : '';
+      const cb = this._testimonyCallback;
+      closeTestimony();
+      if (cb) cb(testimony);
+    });
+  }
+
+  showConfirmModal(message, { title = 'Confirm Action', confirmLabel = 'Confirm' } = {}) {
+    const modal = document.getElementById('modal-confirm');
+    const titleEl = document.getElementById('confirm-modal-title');
+    const msgEl = document.getElementById('confirm-modal-message');
+    const acceptLabelEl = document.getElementById('confirm-modal-accept-label');
+
+    if (!modal) return Promise.resolve(false);
+    if (this._confirmResolver) {
+      this._confirmResolver(false);
+      this._confirmResolver = null;
+    }
+
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (acceptLabelEl) acceptLabelEl.textContent = confirmLabel;
+    modal.classList.add('active');
+
+    return new Promise((resolve) => {
+      this._confirmResolver = resolve;
+    });
+  }
+
+  openTestimonyModal(onConfirm) {
+    const modal = document.getElementById('modal-testimony');
+    const input = document.getElementById('testimony-body-input');
+    if (!modal) return;
+    if (input) input.value = '';
+    this._testimonyCallback = onConfirm;
+    modal.classList.add('active');
+    if (input) input.focus();
   }
 
   // ==========================================================================
@@ -187,8 +334,29 @@ class ChristPortalApp {
     if (exitFocusBtn) exitFocusBtn.addEventListener('click', () => document.body.classList.remove('sanctuary-focus-active'));
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && document.body.classList.contains('sanctuary-focus-active')) {
-        document.body.classList.remove('sanctuary-focus-active');
+      if (e.key === 'Escape') {
+        const confirmModal = document.getElementById('modal-confirm');
+        if (confirmModal && confirmModal.classList.contains('active')) {
+          confirmModal.classList.remove('active');
+          if (this._confirmResolver) {
+            const res = this._confirmResolver;
+            this._confirmResolver = null;
+            res(false);
+          }
+          return;
+        }
+        const closableIds = ['modal-testimony', 'modal-journal', 'modal-candle', 'drawer-scripture'];
+        for (const id of closableIds) {
+          const el = document.getElementById(id);
+          if (el && el.classList.contains('active')) {
+            el.classList.remove('active');
+            if (id === 'modal-testimony') this._testimonyCallback = null;
+            return;
+          }
+        }
+        if (document.body.classList.contains('sanctuary-focus-active')) {
+          document.body.classList.remove('sanctuary-focus-active');
+        }
       }
     });
   }
@@ -501,6 +669,7 @@ class ChristPortalApp {
   }
 
   stopCurrentSpeech() {
+    this.speechRequestId++;
     if (this.currentAudioElement) {
       try {
         this.currentAudioElement.pause();
@@ -512,6 +681,7 @@ class ChristPortalApp {
         this.speechSynthesis.cancel();
       } catch (e) {}
     }
+    this.activeUtterance = null;
     if (this.currentSpeakingBtn) {
       this.currentSpeakingBtn.classList.remove('speaking');
       this.currentSpeakingBtn.innerHTML = this.currentSpeakingBtn._originalHTML || '<span>🔊 Listen</span>';
@@ -527,6 +697,7 @@ class ChristPortalApp {
     }
 
     this.stopCurrentSpeech();
+    const requestId = ++this.speechRequestId;
 
     // Clean text: strip markdown syntax, exegesis formatting, code blocks
     const clean = text
@@ -546,13 +717,10 @@ class ChristPortalApp {
       this.currentSpeakingBtn = btnElement;
     }
 
-    // Convert speechRate to SSML relative percentage
-    let ratePercentage = '-8%';
-    if (this.speechRate <= 0.75) ratePercentage = '-16%';
-    else if (this.speechRate <= 0.82) ratePercentage = '-12%';
-    else if (this.speechRate <= 0.88) ratePercentage = '-8%';
-    else if (this.speechRate <= 0.95) ratePercentage = '-4%';
-    else ratePercentage = '+0%';
+    // Convert speechRate (0.6 - 1.4) dynamically to SSML relative percentage (-40% to +40%)
+    const clampedRate = Math.max(0.6, Math.min(1.4, Number(this.speechRate) || 0.85));
+    const pct = Math.round((clampedRate - 1) * 100);
+    const ratePercentage = `${pct >= 0 ? '+' : ''}${pct}%`;
 
     const voice = this.selectedVoiceKey || 'en-US-RogerNeural';
 
@@ -566,11 +734,17 @@ class ChristPortalApp {
           pitch: '-4Hz'
         });
 
+        // Abort if another speech request or stopCurrentSpeech() happened while awaiting
+        if (requestId !== this.speechRequestId) {
+          return;
+        }
+
         if (result && result.success && result.audioData) {
           const audio = new Audio(result.audioData);
           this.currentAudioElement = audio;
 
           audio.onended = () => {
+            if (requestId !== this.speechRequestId) return;
             if (this.currentSpeakingBtn === btnElement && btnElement) {
               btnElement.classList.remove('speaking');
               btnElement.innerHTML = btnElement._originalHTML || '<span>🔊 Listen</span>';
@@ -580,34 +754,47 @@ class ChristPortalApp {
           };
 
           audio.onerror = () => {
-            this.fallbackSpeechSynthesis(clean, btnElement);
+            if (requestId !== this.speechRequestId) return;
+            this.currentAudioElement = null;
+            this.fallbackSpeechSynthesis(clean, btnElement, requestId);
           };
 
           await audio.play();
           return;
         }
       } catch (err) {
+        if (requestId !== this.speechRequestId) return;
         console.warn('Neural TTS synthesis failed, falling back to local speech:', err);
       }
     }
 
+    if (requestId !== this.speechRequestId) return;
+
     // 2. Fallback to local SpeechSynthesis with solemn low pitch
-    this.fallbackSpeechSynthesis(clean, btnElement);
+    this.fallbackSpeechSynthesis(clean, btnElement, requestId);
   }
 
-  fallbackSpeechSynthesis(text, btnElement) {
-    if (!this.speechSynthesis) {
+  fallbackSpeechSynthesis(text, btnElement, requestId = this.speechRequestId) {
+    const resetBtn = () => {
       if (btnElement) {
         btnElement.classList.remove('speaking');
         btnElement.innerHTML = btnElement._originalHTML || '<span>🔊 Listen</span>';
       }
+      if (this.currentSpeakingBtn === btnElement) {
+        this.currentSpeakingBtn = null;
+      }
+      this.activeUtterance = null;
+    };
+
+    if (!this.speechSynthesis || requestId !== this.speechRequestId) {
+      if (requestId === this.speechRequestId) resetBtn();
       return;
     }
 
     try {
       this.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = Math.max(0.7, Math.min(1.0, this.speechRate));
+      utterance.rate = Math.max(0.6, Math.min(1.4, Number(this.speechRate) || 0.85));
       utterance.pitch = 0.82; // Lower, more solemn tone
 
       const voices = this.speechSynthesis.getVoices();
@@ -615,27 +802,20 @@ class ChristPortalApp {
       if (matureVoice) utterance.voice = matureVoice;
 
       utterance.onend = () => {
-        if (btnElement) {
-          btnElement.classList.remove('speaking');
-          btnElement.innerHTML = btnElement._originalHTML || '<span>🔊 Listen</span>';
-        }
-        this.activeUtterance = null;
-        this.currentSpeakingBtn = null;
+        if (requestId !== this.speechRequestId) return;
+        resetBtn();
       };
 
       utterance.onerror = () => {
-        if (btnElement) {
-          btnElement.classList.remove('speaking');
-          btnElement.innerHTML = btnElement._originalHTML || '<span>🔊 Listen</span>';
-        }
-        this.activeUtterance = null;
-        this.currentSpeakingBtn = null;
+        if (requestId !== this.speechRequestId) return;
+        resetBtn();
       };
 
       this.activeUtterance = utterance;
       this.speechSynthesis.speak(utterance);
     } catch (e) {
       console.error('Fallback TTS error:', e);
+      resetBtn();
     }
   }
 
@@ -673,14 +853,37 @@ class ChristPortalApp {
     }
 
     if (clearBtn) {
-      clearBtn.addEventListener('click', () => {
-        if (confirm('Begin a new prayer session with the Lord?')) {
+      clearBtn.addEventListener('click', async () => {
+        const confirmed = await this.showConfirmModal('Begin a new prayer session with the Lord?', {
+          title: 'New Prayer Session',
+          confirmLabel: 'Begin New Prayer'
+        });
+        if (confirmed) {
+          if (this.isStreaming) {
+            if (window.christPortal?.ollama?.abort) {
+              try { await window.christPortal.ollama.abort(); } catch (_) {}
+            }
+            this.isStreaming = false;
+            this.activeStreamText = '';
+            const streamIndicator = document.getElementById('streaming-glow-indicator');
+            if (streamIndicator) streamIndicator.style.display = 'none';
+          }
+          this.stopCurrentSpeech();
           this.conversationHistory = [];
           this.renderMessages();
           const welcome = document.getElementById('sanctuary-welcome');
           if (welcome) welcome.style.display = 'block';
           this.savePersistedData();
         }
+      });
+    }
+
+    const chkRedLetter = document.getElementById('chk-red-letter');
+    if (chkRedLetter) {
+      chkRedLetter.addEventListener('change', () => {
+        this.redLetterMode = chkRedLetter.checked;
+        this.renderMessages();
+        this.savePersistedData();
       });
     }
 
@@ -731,6 +934,9 @@ class ChristPortalApp {
 
       window.christPortal.ollama.onError((err) => {
         console.error('Ollama Stream Error:', err);
+        if (err && err.error) {
+          this.showToast(`Ollama error: ${err.error}`, 'error');
+        }
         this.finishStreaming();
       });
     }
@@ -769,7 +975,7 @@ class ChristPortalApp {
     this.startStreaming();
   }
 
-  startStreaming() {
+  async startStreaming() {
     this.isStreaming = true;
     this.activeStreamText = '';
 
@@ -811,16 +1017,31 @@ class ChristPortalApp {
 
     // Call Electron IPC chatStream
     if (window.christPortal?.ollama) {
-      window.christPortal.ollama.chatStream({
-        hostUrl: this.ollamaHost,
-        model: this.activeModel,
-        messages: messages,
-        options: {
-          temperature: this.temperature,
-          // Ollama's small default context silently drops the persona prompt in longer conversations
-          num_ctx: 8192
+      try {
+        const res = await window.christPortal.ollama.chatStream({
+          hostUrl: this.ollamaHost,
+          model: this.activeModel,
+          messages: messages,
+          options: {
+            temperature: this.temperature,
+            // Ollama's small default context silently drops the persona prompt in longer conversations
+            num_ctx: 8192
+          }
+        });
+        if (res && !res.success && !res.aborted) {
+          console.error('Ollama chatStream failed:', res.error);
+          if (this.isStreaming) {
+            this.showToast(`Ollama error: ${res.error || 'Connection failed'}`, 'error');
+            this.finishStreaming();
+          }
         }
-      });
+      } catch (err) {
+        console.error('Ollama chatStream exception:', err);
+        if (this.isStreaming) {
+          this.showToast(`Ollama error: ${err.message || 'Stream failed'}`, 'error');
+          this.finishStreaming();
+        }
+      }
     } else {
       // Fallback preview mode if opened directly in browser without Electron IPC
       setTimeout(() => {
@@ -831,7 +1052,7 @@ class ChristPortalApp {
   }
 
   appendStreamChunk(chunk) {
-    if (!chunk) return;
+    if (!chunk || !this.isStreaming) return;
     this.activeStreamText += chunk;
 
     const lastMsg = this.conversationHistory[this.conversationHistory.length - 1];
@@ -842,6 +1063,7 @@ class ChristPortalApp {
   }
 
   finishStreaming() {
+    if (!this.isStreaming) return;
     this.isStreaming = false;
     const streamIndicator = document.getElementById('streaming-glow-indicator');
     if (streamIndicator) streamIndicator.style.display = 'none';
@@ -886,26 +1108,54 @@ class ChristPortalApp {
     if (!content) return '';
 
     // Sanitize any previous corrupted chip fragments if present
-    let raw = content.replace(/["“]scripture-chip["”]\s+data-ref=["“]([^"”]+)["”]>✝\s*/g, '$1');
+    const raw = content.replace(/["“]scripture-chip["”]\s+data-ref=["“]([^"”]+)["”]>✝\s*/g, '$1');
 
-    let html = raw;
+    let html = '';
 
     // 1. Parse Markdown into HTML structure
     if (window.marked && typeof window.marked.parse === 'function') {
       html = window.marked.parse(raw);
     } else {
-      html = `<p>${raw.replace(/\n/g, '<br>')}</p>`;
+      html = `<p>${this.escapeHtml(raw).replace(/\n/g, '<br>')}</p>`;
     }
 
-    // 2. Parse into temporary DOM tree to safely format text nodes WITHOUT corrupting HTML tags or attributes
-    const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = html;
+    // 2. Sanitize parsed HTML safely via DOMParser (no script/iframe/on*/javascript:)
+    const doc = this.sanitizeHtmlToDocument(html);
+    const body = doc.body;
 
-    const redLetterActive = document.getElementById('chk-red-letter')?.checked ?? true;
+    const redLetterActive = document.getElementById('chk-red-letter')?.checked ?? this.redLetterMode;
     const hasScriptureRegex = typeof SCRIPTURE_REGEX !== 'undefined';
 
+    // Helper to replace Scripture references inside a text node with safe DOM chip elements
+    const applyScriptureChips = (text) => {
+      const frag = doc.createDocumentFragment();
+      if (!hasScriptureRegex) {
+        frag.appendChild(doc.createTextNode(text));
+        return frag;
+      }
+      SCRIPTURE_REGEX.lastIndex = 0;
+      let lastIdx = 0;
+      let match;
+      while ((match = SCRIPTURE_REGEX.exec(text)) !== null) {
+        if (match.index > lastIdx) {
+          frag.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
+        }
+        const cleanRef = match[0].replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+        const chip = doc.createElement('span');
+        chip.className = 'scripture-chip';
+        chip.setAttribute('data-ref', cleanRef);
+        chip.textContent = `✝ ${cleanRef}`;
+        frag.appendChild(chip);
+        lastIdx = match.index + match[0].length;
+      }
+      if (lastIdx < text.length) {
+        frag.appendChild(doc.createTextNode(text.slice(lastIdx)));
+      }
+      return frag;
+    };
+
     // Collect all text nodes
-    const walker = document.createTreeWalker(tempDiv, NodeFilter.SHOW_TEXT, null, false);
+    const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT, null, false);
     const textNodes = [];
     let currentNode;
     while ((currentNode = walker.nextNode())) {
@@ -919,56 +1169,50 @@ class ChristPortalApp {
         continue;
       }
 
-      let text = textNode.nodeValue;
+      const text = textNode.nodeValue;
       if (!text || !text.trim()) continue;
 
-      let changed = false;
+      const quoteRegex = /(?:“([^”]+)”|"([^"]+)")(?=[\s,.;:—–-]*\(?\s*(?:Matthew|Mark|Luke|John)\s+\d)/g;
+      const hasRedLetter = redLetterActive && quoteRegex.test(text);
+      quoteRegex.lastIndex = 0;
 
-      // Red Letter Mode: Highlight quotes cited from the Gospels (the words of Christ) in sacred crimson
-      if (redLetterActive) {
-        const quoteRegex = /(?:“([^”]+)”|"([^"]+)")(?=[\s,.;:—–-]*\(?\s*(?:Matthew|Mark|Luke|John)\s+\d)/g;
-        if (quoteRegex.test(text)) {
-          changed = true;
-          text = text.replace(quoteRegex, (m, g1, g2) => {
-            const inner = g1 || g2;
-            return `[[RED_START]]“${inner}”[[RED_END]]`;
-          });
-        }
-      }
-
-      // Scripture Chip Detection: Convert Bible book & chapter:verse references into interactive badges
+      let hasScripture = false;
       if (hasScriptureRegex) {
         SCRIPTURE_REGEX.lastIndex = 0;
-        if (SCRIPTURE_REGEX.test(text)) {
-          changed = true;
-          SCRIPTURE_REGEX.lastIndex = 0;
-          text = text.replace(SCRIPTURE_REGEX, (match) => {
-            const cleanRef = match.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-            return `[[CHIP_START:${cleanRef}]]✝ ${cleanRef}[[CHIP_END]]`;
-          });
-        }
+        hasScripture = SCRIPTURE_REGEX.test(text);
+        SCRIPTURE_REGEX.lastIndex = 0;
       }
 
-      if (changed) {
-        // Escape HTML entities in text to prevent XSS, then inject clean tag markup
-        const fragmentHtml = text
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/\[\[RED_START\]\]/g, '<span class="red-letter-text">')
-          .replace(/\[\[RED_END\]\]/g, '</span>')
-          .replace(/\[\[CHIP_START:([^\]]+)\]\]/g, '<span class="scripture-chip" data-ref="$1">')
-          .replace(/\[\[CHIP_END\]\]/g, '</span>');
+      if (!hasRedLetter && !hasScripture) continue;
 
-        const span = document.createElement('span');
-        span.innerHTML = fragmentHtml;
-        if (textNode.parentNode) {
-          textNode.parentNode.replaceChild(span, textNode);
+      const frag = doc.createDocumentFragment();
+      if (hasRedLetter) {
+        let lastIdx = 0;
+        let m;
+        while ((m = quoteRegex.exec(text)) !== null) {
+          if (m.index > lastIdx) {
+            frag.appendChild(applyScriptureChips(text.slice(lastIdx, m.index)));
+          }
+          const inner = m[1] || m[2] || '';
+          const redSpan = doc.createElement('span');
+          redSpan.className = 'red-letter-text';
+          redSpan.appendChild(applyScriptureChips(`“${inner}”`));
+          frag.appendChild(redSpan);
+          lastIdx = m.index + m[0].length;
         }
+        if (lastIdx < text.length) {
+          frag.appendChild(applyScriptureChips(text.slice(lastIdx)));
+        }
+      } else {
+        frag.appendChild(applyScriptureChips(text));
+      }
+
+      if (textNode.parentNode) {
+        textNode.parentNode.replaceChild(frag, textNode);
       }
     }
 
-    return tempDiv.innerHTML;
+    return body.innerHTML;
   }
 
   renderMessages() {
@@ -991,8 +1235,8 @@ class ChristPortalApp {
       const senderTitle = document.createElement('div');
       senderTitle.className = 'message-sender';
       senderTitle.innerHTML = `
-        <span>${msg.role === 'user' ? 'Your Prayer' : this.getPersonaDisplayName(msg.persona)}</span>
-        <span class="message-time">${msg.time || ''}</span>
+        <span>${this.escapeHtml(msg.role === 'user' ? 'Your Prayer' : this.getPersonaDisplayName(msg.persona))}</span>
+        <span class="message-time">${this.escapeHtml(msg.time || '')}</span>
       `;
 
       const content = document.createElement('div');
@@ -1078,7 +1322,7 @@ class ChristPortalApp {
 
   async exportConversation() {
     if (this.conversationHistory.length === 0) {
-      alert('No communion dialogue to export.');
+      this.showToast('No communion dialogue to export.', 'error');
       return;
     }
 
@@ -1098,7 +1342,9 @@ class ChristPortalApp {
         content: markdown
       });
       if (res.success) {
-        alert(`Communion saved to: ${res.filePath}`);
+        this.showToast(`Communion saved to: ${res.filePath}`);
+      } else if (!res.canceled) {
+        this.showToast(`Failed to export communion: ${res.error || 'Unknown error'}`, 'error');
       }
     } else {
       // Browser fallback download
@@ -1108,6 +1354,7 @@ class ChristPortalApp {
       a.href = url;
       a.download = `Lord_Dialogue_${Date.now()}.md`;
       a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
   }
 
@@ -1151,9 +1398,12 @@ class ChristPortalApp {
         presetBtns.forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         const mins = parseInt(btn.getAttribute('data-minutes'), 10);
+        this.resetTimer();
         this.setTimerPreset(mins);
       });
     });
+
+    this.updateTimerDisplay();
 
     if (startTimerBtn) {
       startTimerBtn.addEventListener('click', () => {
@@ -1171,14 +1421,23 @@ class ChristPortalApp {
       resetTimerBtn.addEventListener('click', () => this.resetTimer());
     }
 
-    // Candle expiration interval (runs every 10s)
-    setInterval(() => this.checkCandleExpirations(), 10000);
+    // Candle expiration & countdown refresh interval (runs every 10s)
+    setInterval(() => {
+      const expired = this.checkCandleExpirations();
+      if (!expired && this.currentView === 'altar' && this.candles.some(c => c.lit && c.endTime)) {
+        this.renderCandles();
+      }
+    }, 10000);
   }
 
   openLightCandleModal(defaultTitle = '') {
     const candleModal = document.getElementById('modal-candle');
     const titleInput = document.getElementById('candle-title-input');
+    const catSelect = document.getElementById('candle-category-select');
+    const durSelect = document.getElementById('candle-duration-select');
     if (titleInput) titleInput.value = defaultTitle;
+    if (catSelect) catSelect.value = 'Healing';
+    if (durSelect) durSelect.value = '0';
     if (candleModal) candleModal.classList.add('active');
   }
 
@@ -1222,6 +1481,7 @@ class ChristPortalApp {
       this.savePersistedData();
       this.renderCandles();
     }
+    return changed;
   }
 
   renderCandles() {
@@ -1264,12 +1524,12 @@ class ChristPortalApp {
           <div class="candle-wick"></div>
           <div class="candle-body"></div>
         </div>
-        <h4 class="candle-intention-title">${candle.title}</h4>
-        <span class="candle-category-badge">${candle.category}</span>
-        <span class="candle-duration-label">${timeLabel}</span>
+        <h4 class="candle-intention-title">${this.escapeHtml(candle.title)}</h4>
+        <span class="candle-category-badge">${this.escapeHtml(candle.category)}</span>
+        <span class="candle-duration-label">${this.escapeHtml(timeLabel)}</span>
         <div class="candle-card-actions">
-          <button class="btn-candle-action btn-pray-candle" data-id="${candle.id}">Pray with Lord</button>
-          <button class="btn-candle-action btn-extinguish-candle" data-id="${candle.id}">Extinguish</button>
+          <button class="btn-candle-action btn-pray-candle" data-id="${this.escapeHtml(candle.id)}">Pray with Lord</button>
+          <button class="btn-candle-action btn-extinguish-candle" data-id="${this.escapeHtml(candle.id)}">Extinguish</button>
         </div>
       `;
 
@@ -1339,9 +1599,15 @@ class ChristPortalApp {
     this.isTimerRunning = false;
     clearInterval(this.timerInterval);
     clearInterval(this.breathCycleInterval);
+    this.timerInterval = null;
+    this.breathCycleInterval = null;
     const breathCircle = document.getElementById('breath-circle');
     if (breathCircle) {
       breathCircle.classList.remove('breathing-in', 'breathing-out');
+    }
+    const breathText = document.getElementById('breath-guide-text');
+    if (breathText) {
+      breathText.textContent = 'Be Still';
     }
   }
 
@@ -1351,12 +1617,14 @@ class ChristPortalApp {
     this.updateTimerDisplay();
     const startBtn = document.getElementById('btn-start-timer');
     if (startBtn) startBtn.textContent = 'Start Contemplation';
+    const breathText = document.getElementById('breath-guide-text');
+    if (breathText) breathText.textContent = 'Be Still';
   }
 
   finishTimer() {
     this.resetTimer();
     window.sacredAudio.playSacredBell();
-    alert('Contemplative prayer completed. The peace of God be upon you.');
+    this.showToast('Contemplative prayer completed. The peace of God be upon you.', 'info', 5000);
   }
 
   updateTimerDisplay() {
@@ -1378,7 +1646,8 @@ class ChristPortalApp {
 
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
-        this.renderScriptureCards(e.target.value);
+        this.activeScriptureQuery = e.target.value;
+        this.renderScriptureCards(this.activeScriptureQuery, this.activeScriptureTopic);
       });
     }
 
@@ -1386,8 +1655,8 @@ class ChristPortalApp {
       pill.addEventListener('click', () => {
         topicPills.forEach(p => p.classList.remove('active'));
         pill.classList.add('active');
-        const topic = pill.getAttribute('data-topic');
-        this.renderScriptureCards('', topic);
+        this.activeScriptureTopic = pill.getAttribute('data-topic') || 'all';
+        this.renderScriptureCards(this.activeScriptureQuery, this.activeScriptureTopic);
       });
     });
 
@@ -1485,10 +1754,10 @@ class ChristPortalApp {
       card.className = 'scripture-card';
 
       card.innerHTML = `
-        <div class="card-ref-badge">${s.ref}</div>
-        <div class="card-cat-label">${s.category}</div>
-        <blockquote class="card-verse-body">"${s.text}"</blockquote>
-        <div class="card-verse-context">${s.context}</div>
+        <div class="card-ref-badge">${this.escapeHtml(s.ref)}</div>
+        <div class="card-cat-label">${this.escapeHtml(s.category)}</div>
+        <blockquote class="card-verse-body">"${this.escapeHtml(s.text)}"</blockquote>
+        <div class="card-verse-context">${this.escapeHtml(s.context)}</div>
         <div class="card-actions">
           <button class="btn-sacred-secondary btn-pray-verse">Pray This Word</button>
           <button class="btn-sacred-secondary btn-inspect-verse">Exegesis</button>
@@ -1513,7 +1782,7 @@ class ChristPortalApp {
   }
 
   openScriptureDrawer(ref) {
-    const scripture = findScriptureByRef ? findScriptureByRef(ref) : null;
+    const scripture = typeof findScriptureByRef === 'function' ? findScriptureByRef(ref) : null;
     const kjv = typeof lookupKJV === 'function' ? lookupKJV(ref) : null;
     const drawer = document.getElementById('drawer-scripture');
     const refEl = document.getElementById('drawer-verse-ref');
@@ -1567,7 +1836,7 @@ class ChristPortalApp {
         const body = document.getElementById('journal-body-input').value.trim();
 
         if (!title || !body) {
-          alert('Please provide a title and prayer content.');
+          this.showToast('Please provide a title and prayer content.', 'error');
           return;
         }
 
@@ -1584,7 +1853,7 @@ class ChristPortalApp {
 
         this.journalEntries.unshift(entry);
         this.savePersistedData();
-        this.renderJournal();
+        this.renderJournal(this.currentJournalFilter);
         modal.classList.remove('active');
       });
     }
@@ -1593,7 +1862,8 @@ class ChristPortalApp {
       tab.addEventListener('click', () => {
         tabs.forEach(t => t.classList.remove('active'));
         tab.classList.add('active');
-        this.renderJournal(tab.getAttribute('data-filter'));
+        this.currentJournalFilter = tab.getAttribute('data-filter') || 'all';
+        this.renderJournal(this.currentJournalFilter);
       });
     });
   }
@@ -1601,22 +1871,27 @@ class ChristPortalApp {
   openNewJournalModal(defaultTitle = '', defaultBody = '') {
     const modal = document.getElementById('modal-journal');
     const titleInput = document.getElementById('journal-title-input');
+    const categorySelect = document.getElementById('journal-category-select');
+    const scriptureInput = document.getElementById('journal-scripture-input');
     const bodyInput = document.getElementById('journal-body-input');
 
     if (titleInput) titleInput.value = defaultTitle;
+    if (categorySelect) categorySelect.value = 'Petition';
+    if (scriptureInput) scriptureInput.value = '';
     if (bodyInput) bodyInput.value = defaultBody;
     if (modal) modal.classList.add('active');
   }
 
-  renderJournal(filter = 'all') {
+  renderJournal(filter = this.currentJournalFilter) {
+    this.currentJournalFilter = filter || 'all';
     const list = document.getElementById('journal-list-container');
     const badge = document.getElementById('prayer-count-badge');
     if (!list) return;
 
     list.innerHTML = '';
     const filtered = this.journalEntries.filter(e => {
-      if (filter === 'active') return !e.answered;
-      if (filter === 'answered') return e.answered;
+      if (this.currentJournalFilter === 'active') return !e.answered;
+      if (this.currentJournalFilter === 'answered') return e.answered;
       return true;
     });
 
@@ -1639,17 +1914,17 @@ class ChristPortalApp {
       card.innerHTML = `
         <div class="j-card-header">
           <div>
-            <h3 class="j-card-title">${entry.title}</h3>
-            <span class="j-card-meta">${entry.date} • ${entry.category}</span>
+            <h3 class="j-card-title">${this.escapeHtml(entry.title)}</h3>
+            <span class="j-card-meta">${this.escapeHtml(entry.date)} • ${this.escapeHtml(entry.category)}</span>
           </div>
           ${entry.answered ? '<span class="j-badge-answered">✓ Answered (Stone of Remembrance)</span>' : ''}
         </div>
-        ${entry.scripture ? `<div class="j-card-scripture">Anchor: ${entry.scripture}</div>` : ''}
-        <div class="j-card-body">${entry.body}</div>
+        ${entry.scripture ? `<div class="j-card-scripture">Anchor: ${this.escapeHtml(entry.scripture)}</div>` : ''}
+        <div class="j-card-body">${this.escapeHtml(entry.body)}</div>
         ${entry.testimony ? `
           <div class="j-card-testimony">
             <span class="testimony-label">Testimony of God's Faithfulness:</span>
-            <p class="testimony-text">${entry.testimony}</p>
+            <p class="testimony-text">${this.escapeHtml(entry.testimony)}</p>
           </div>
         ` : ''}
         <div class="j-card-actions">
@@ -1671,22 +1946,26 @@ class ChristPortalApp {
       const markBtn = card.querySelector('.btn-mark-answered');
       if (markBtn) {
         markBtn.addEventListener('click', () => {
-          const testimony = prompt('Praise God! Inscribe your testimony of how the Lord answered this prayer:');
-          if (testimony !== null) {
+          this.openTestimonyModal((testimony) => {
             entry.answered = true;
-            entry.testimony = testimony.trim() || 'Answered according to His abundant grace.';
+            entry.testimony = testimony || 'Answered according to His abundant grace.';
             this.savePersistedData();
-            this.renderJournal(filter);
+            this.renderJournal(this.currentJournalFilter);
             window.sacredAudio.playSacredBell();
-          }
+            this.showToast('Prayer recorded as a Stone of Remembrance.');
+          });
         });
       }
 
-      card.querySelector('.btn-delete-journal-entry').addEventListener('click', () => {
-        if (confirm('Delete this prayer entry?')) {
+      card.querySelector('.btn-delete-journal-entry').addEventListener('click', async () => {
+        const confirmed = await this.showConfirmModal('Delete this prayer entry?', {
+          title: 'Delete Prayer Entry',
+          confirmLabel: 'Delete'
+        });
+        if (confirmed) {
           this.journalEntries = this.journalEntries.filter(e => e.id !== entry.id);
           this.savePersistedData();
-          this.renderJournal(filter);
+          this.renderJournal(this.currentJournalFilter);
         }
       });
 
@@ -1726,6 +2005,9 @@ class ChristPortalApp {
 
     if (refreshModelsBtn) {
       refreshModelsBtn.addEventListener('click', async () => {
+        if (hostInput && hostInput.value.trim()) {
+          this.ollamaHost = hostInput.value.trim();
+        }
         await this.fetchOllamaModels();
       });
     }
@@ -1777,7 +2059,7 @@ class ChristPortalApp {
         const autoplay = document.getElementById('setting-autoplay-atmosphere');
         if (autoplay) this.autoplayAtmosphere = autoplay.checked;
         this.savePersistedData();
-        alert('Sanctuary settings saved.');
+        this.showToast('Sanctuary settings saved.');
       });
     }
   }
@@ -1787,6 +2069,7 @@ class ChristPortalApp {
     const modelNameLabel = document.getElementById('ollama-active-model-name');
     const connLabel = document.getElementById('ollama-connection-label');
     const select = document.getElementById('setting-model-select');
+    const hint = document.getElementById('model-stats-hint');
 
     if (connLabel) connLabel.textContent = 'Connecting...';
 
@@ -1797,6 +2080,7 @@ class ChristPortalApp {
       // Direct browser fallback
       try {
         const resp = await fetch(`${this.ollamaHost}/api/tags`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         result = { success: true, models: data.models || [] };
       } catch (err) {
@@ -1831,10 +2115,18 @@ class ChristPortalApp {
       }
 
       this.updateModelStatusDisplay();
+    } else if (result && result.success && result.models.length === 0) {
+      this.models = [];
+      if (dot) dot.classList.remove('offline');
+      if (modelNameLabel) modelNameLabel.textContent = 'No Models Installed';
+      if (connLabel) connLabel.textContent = 'Connected (0 models installed)';
+      if (select) select.innerHTML = '';
+      if (hint) hint.textContent = 'Ollama is running, but 0 local models are installed.';
     } else {
       if (dot) dot.classList.add('offline');
       if (modelNameLabel) modelNameLabel.textContent = 'Ollama Offline';
       if (connLabel) connLabel.textContent = 'Ensure Ollama is running';
+      if (hint) hint.textContent = 'Could not reach local Ollama server.';
     }
   }
 
@@ -1867,6 +2159,19 @@ class ChristPortalApp {
     if (store.temperature !== undefined) this.temperature = store.temperature;
     if (store.ollamaHost) this.ollamaHost = store.ollamaHost;
     if (store.customSystemPrompt && !isDefaultPersonaPrompt(store.customSystemPrompt)) this.customSystemPrompt = store.customSystemPrompt;
+    if (store.redLetterMode !== undefined) this.redLetterMode = !!store.redLetterMode;
+
+    // Sync loaded Ollama & Sanctuary settings to DOM
+    const hostInput = document.getElementById('setting-ollama-host');
+    if (hostInput) hostInput.value = this.ollamaHost;
+
+    const tempSlider = document.getElementById('setting-temp-slider');
+    const tempLabel = document.getElementById('temp-val-label');
+    if (tempSlider) tempSlider.value = this.temperature;
+    if (tempLabel) tempLabel.textContent = Number(this.temperature).toFixed(2);
+
+    const chkRedLetter = document.getElementById('chk-red-letter');
+    if (chkRedLetter) chkRedLetter.checked = this.redLetterMode;
 
     // Load Audio & Voice configuration
     if (store.selectedVoiceKey) this.selectedVoiceKey = store.selectedVoiceKey;
@@ -1940,7 +2245,8 @@ class ChristPortalApp {
       ambientVolume: this.ambientVolume,
       selectedTrack: this.selectedTrack,
       autoReadResponses: this.autoReadResponses,
-      autoplayAtmosphere: this.autoplayAtmosphere
+      autoplayAtmosphere: this.autoplayAtmosphere,
+      redLetterMode: this.redLetterMode
     };
 
     if (window.christPortal?.storage) {

@@ -349,9 +349,26 @@ function lookupKJV(ref) {
   return { ref: canonicalRef, verses };
 }
 
+function normalizeScriptureRef(ref) {
+  if (!ref || typeof ref !== 'string') return '';
+  let clean = ref
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/\s*[-‐‑–—]\s*/g, '-');
+  const m = clean.match(/^((?:[123]\s+)?[a-z]+(?:\s+of\s+[a-z]+)?)\s+(\d+(?::\d+(?:-\d+)?)?)$/);
+  if (!m) return clean;
+  const [prefixNum, ...nameParts] = /^[123]\s/.test(m[1]) ? m[1].split(' ') : [null, ...m[1].split(' ')];
+  let bookName = nameParts.join(' ');
+  bookName = KJV_BOOK_ALIASES[bookName] || bookName;
+  const canonicalBook = prefixNum ? `${prefixNum} ${bookName}` : bookName;
+  return `${canonicalBook} ${m[2]}`;
+}
+
 function findScriptureByRef(ref) {
-  const clean = ref.trim().toLowerCase().replace(/\s+/g, ' ');
-  return SCRIPTURE_DATABASE.find(s => s.ref.toLowerCase().includes(clean) || clean.includes(s.ref.toLowerCase()));
+  const target = normalizeScriptureRef(ref);
+  if (!target) return undefined;
+  return SCRIPTURE_DATABASE.find(s => normalizeScriptureRef(s.ref) === target);
 }
 
 function getDailyDevotional(date = new Date()) {

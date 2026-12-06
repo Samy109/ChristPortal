@@ -78,6 +78,15 @@ class SacredAudioSynthesizer {
     return this.activeTrack;
   }
 
+  // Remove finished one-shot nodes from activeNodes to prevent memory leaks
+  _removeNodes(...nodes) {
+    nodes.forEach(node => {
+      try { node.disconnect(); } catch (e) {}
+      const idx = this.activeNodes.indexOf(node);
+      if (idx !== -1) this.activeNodes.splice(idx, 1);
+    });
+  }
+
   // Helper for safe audio timestamp
   _getNow() {
     this.init();
@@ -189,6 +198,10 @@ class SacredAudioSynthesizer {
 
       osc.connect(gain);
       gain.connect(this.masterGain);
+      this.activeNodes.push(osc, gain);
+      osc.onended = () => {
+        this._removeNodes(osc, gain);
+      };
       osc.start(now);
       osc.stop(now + 8);
     };
@@ -346,10 +359,13 @@ class SacredAudioSynthesizer {
 
       osc.connect(gain);
       gain.connect(this.masterGain);
+      this.activeNodes.push(osc, gain);
+      osc.onended = () => {
+        this._removeNodes(osc, gain);
+      };
 
       osc.start(t0);
       osc.stop(t0 + 5);
-      this.activeNodes.push(osc, gain);
     });
   }
 }
