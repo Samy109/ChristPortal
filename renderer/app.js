@@ -1835,7 +1835,9 @@ class ChristPortalApp {
       textEl.textContent = kjv.verses.length === 1
         ? `"${kjv.verses[0].text}"`
         : kjv.verses.map(v => `${v.verse} ${v.text}`).join(' ');
-      contextEl.textContent = scripture && scripture.ref === kjv.ref
+      contextEl.textContent = scripture && (typeof normalizeScriptureRef === 'function'
+        ? normalizeScriptureRef(scripture.ref) === normalizeScriptureRef(kjv.ref)
+        : scripture.ref === kjv.ref)
         ? scripture.context
         : 'Read it in its setting: what comes before and after, and how the rest of Scripture speaks to it. Switch the focus to Study the Word in The Sanctuary to explore this passage.';
     } else if (scripture) {
@@ -2051,7 +2053,8 @@ class ChristPortalApp {
     }
 
     if (document.getElementById('btn-refresh-models')) {
-      document.getElementById('btn-refresh-models').addEventListener('click', async () => {
+      document.getElementById('btn-refresh-models').addEventListener('click', async (e) => {
+        e.stopPropagation();
         await this.fetchOllamaModels();
       });
     }
@@ -2080,7 +2083,7 @@ class ChristPortalApp {
     if (saveSettingsBtn) {
       saveSettingsBtn.addEventListener('click', () => {
         if (hostInput) this.ollamaHost = hostInput.value.trim();
-        if (modelSelect) this.activeModel = modelSelect.value;
+        if (modelSelect && modelSelect.value) this.activeModel = modelSelect.value;
         // Only keep a genuinely custom prompt; an unedited persona prompt would otherwise override every persona
         if (sysPromptInput) {
           const value = sysPromptInput.value.trim();
