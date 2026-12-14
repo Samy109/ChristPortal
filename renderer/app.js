@@ -179,32 +179,70 @@ class ChristPortalApp {
       .replace(/'/g, '&#39;');
   }
 
+  // Allowlist sanitizer. The input is parsed in an inert DOMParser document
+  // (nothing runs there), then copied into a fresh document keeping only the
+  // tags below. The only attribute that survives is href on <a>, and only for
+  // http:, https: and mailto: URLs. Tags in SANITIZE_DROP are removed with
+  // everything inside them; any other unknown tag is unwrapped (its allowed
+  // content is kept, the tag itself is not).
   sanitizeHtmlToDocument(html) {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
-    const blockedTags = ['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta', 'form', 'base'];
-    blockedTags.forEach(tag => {
-      doc.body.querySelectorAll(tag).forEach(el => el.remove());
-    });
+    const ALLOWED_TAGS = new Set([
+      'p', 'br', 'hr', 'strong', 'b', 'em', 'i', 'del', 's', 'code', 'pre',
+      'ul', 'ol', 'li', 'a', 'blockquote',
+      'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td'
+    ]);
+    const SANITIZE_DROP = new Set([
+      'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+      'svg', 'math', 'template', 'noscript', 'noembed', 'noframes', 'xmp', 'plaintext',
+      'link', 'meta', 'base', 'title', 'head', 'form', 'input', 'button', 'select',
+      'option', 'textarea', 'img', 'picture', 'video', 'audio', 'source', 'track',
+      'canvas', 'map', 'area', 'portal', 'dialog'
+    ]);
+    const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT, null, false);
-    let el;
-    while ((el = walker.nextNode())) {
-      const attrs = Array.from(el.attributes);
-      for (const attr of attrs) {
-        const name = attr.name.toLowerCase();
-        const val = (attr.value || '').trim();
-        if (name.startsWith('on')) {
-          el.removeAttribute(attr.name);
-        } else if (['href', 'src', 'xlink:href', 'action', 'formaction'].includes(name)) {
-          const normalized = val.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-          if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:') || normalized.startsWith('data:text/html')) {
-            el.removeAttribute(attr.name);
-          }
-        }
+    const safeHref = (value) => {
+      const raw = String(value || '').trim();
+      if (!raw) return null;
+      try {
+        const url = new URL(raw);   // no base: relative URLs are dropped
+        return ALLOWED_PROTOCOLS.has(url.protocol) ? url.href : null;
+      } catch {
+        return null;
       }
-    }
-    return doc;
+    };
+
+    const dirty = new DOMParser().parseFromString(String(html ?? ''), 'text/html');
+    const clean = document.implementation.createHTMLDocument('');
+
+    const copyChildren = (from, to, depth) => {
+      if (depth > 200) return;   // pathological nesting: stop copying
+      for (const node of Array.from(from.childNodes)) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          to.appendChild(clean.createTextNode(node.nodeValue));
+          continue;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;   // comments, PIs, etc.
+        // Only HTML-namespace elements; anything from SVG/MathML is dropped.
+        if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+        const tag = node.localName.toLowerCase();
+        if (SANITIZE_DROP.has(tag)) continue;
+        if (!ALLOWED_TAGS.has(tag)) {
+          copyChildren(node, to, depth + 1);   // unwrap
+          continue;
+        }
+        const el = clean.createElement(tag);
+        if (tag === 'a') {
+          const href = safeHref(node.getAttribute('href'));
+          if (href) el.setAttribute('href', href);
+        }
+        copyChildren(node, el, depth + 1);
+        to.appendChild(el);
+      }
+    };
+
+    copyChildren(dirty.body, clean.body, 0);
+    return clean;
   }
 
   showToast(message, type = 'info', duration = 3500) {
