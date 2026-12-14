@@ -97,6 +97,18 @@ function createWindow() {
     } catch (_) {}
     return { action: 'deny' };
   });
+
+  // Keep the app window on the app: a clicked link in a reply would otherwise replace it with
+  // a remote page that still gets the preload bridge. Open http(s) links in the browser instead.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        shell.openExternal(url);
+      }
+    } catch (_) {}
+  });
 }
 
 // Window controls IPC
