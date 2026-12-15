@@ -1299,8 +1299,8 @@ class ChristPortalApp {
         const copyBtn = document.createElement('button');
         copyBtn.className = 'msg-action-btn';
         copyBtn.innerHTML = `<span>📋 Copy</span>`;
-        copyBtn.addEventListener('click', () => {
-          navigator.clipboard.writeText(msg.content);
+        copyBtn.addEventListener('click', async () => {
+          if (!await this.copyText(msg.content)) return;
           copyBtn.innerHTML = `<span>✓ Copied</span>`;
           setTimeout(() => copyBtn.innerHTML = `<span>📋 Copy</span>`, 2000);
         });
@@ -1740,13 +1740,23 @@ class ChristPortalApp {
     }
 
     if (copyDrawerBtn) {
-      copyDrawerBtn.addEventListener('click', () => {
+      copyDrawerBtn.addEventListener('click', async () => {
         const ref = document.getElementById('drawer-verse-ref')?.textContent;
         const text = document.getElementById('drawer-verse-text')?.textContent;
-        navigator.clipboard.writeText(`${text} — ${ref}`);
+        if (!text || !ref || !await this.copyText(`${text} — ${ref}`)) return;
         copyDrawerBtn.textContent = 'Copied!';
         setTimeout(() => copyDrawerBtn.textContent = 'Copy Scripture', 2000);
       });
+    }
+  }
+
+  async copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      this.showToast('Clipboard unavailable. Select the text and press Ctrl+C.', 'error');
+      return false;
     }
   }
 
@@ -1869,7 +1879,7 @@ class ChristPortalApp {
     if (cancelModalBtn) cancelModalBtn.addEventListener('click', () => modal.classList.remove('active'));
 
     if (confirmSaveBtn) {
-      confirmSaveBtn.addEventListener('click', () => {
+      confirmSaveBtn.addEventListener('click', async () => {
         const title = document.getElementById('journal-title-input').value.trim();
         const category = document.getElementById('journal-category-select').value;
         const scripture = document.getElementById('journal-scripture-input').value.trim();
@@ -1891,8 +1901,14 @@ class ChristPortalApp {
           testimony: ''
         };
 
+        confirmSaveBtn.disabled = true;
         this.journalEntries.unshift(entry);
-        this.savePersistedData();
+        const saved = await this.savePersistedData();
+        confirmSaveBtn.disabled = false;
+        if (!saved) {
+          this.journalEntries = this.journalEntries.filter(item => item !== entry);
+          return;
+        }
         this.renderJournal(this.currentJournalFilter);
         modal.classList.remove('active');
       });
@@ -1986,13 +2002,18 @@ class ChristPortalApp {
       const markBtn = card.querySelector('.btn-mark-answered');
       if (markBtn) {
         markBtn.addEventListener('click', () => {
-          this.openTestimonyModal((testimony) => {
+          this.openTestimonyModal(async (testimony) => {
+            const previous = entry.testimony;
             entry.answered = true;
-            entry.testimony = testimony || 'Answered according to His abundant grace.';
-            this.savePersistedData();
+            entry.testimony = testimony || '';
+            if (!await this.savePersistedData()) {
+              entry.answered = false;
+              entry.testimony = previous;
+              return;
+            }
             this.renderJournal(this.currentJournalFilter);
             window.sacredAudio.playSacredBell();
-            this.showToast('Prayer recorded as a Stone of Remembrance.');
+            this.showToast('Prayer marked as answered.');
           });
         });
       }
@@ -2003,8 +2024,10 @@ class ChristPortalApp {
           confirmLabel: 'Delete'
         });
         if (confirmed) {
-          this.journalEntries = this.journalEntries.filter(e => e.id !== entry.id);
-          this.savePersistedData();
+          const index = this.journalEntries.indexOf(entry);
+          if (index < 0) return;
+          this.journalEntries.splice(index, 1);
+          if (!await this.savePersistedData()) this.journalEntries.splice(index, 0, entry);
           this.renderJournal(this.currentJournalFilter);
         }
       });
@@ -2081,7 +2104,7 @@ class ChristPortalApp {
     }
 
     if (saveSettingsBtn) {
-      saveSettingsBtn.addEventListener('click', () => {
+      saveSettingsBtn.addEventListener('click', async () => {
         if (hostInput) this.ollamaHost = hostInput.value.trim();
         if (modelSelect && modelSelect.value) this.activeModel = modelSelect.value;
         // Only keep a genuinely custom prompt; an unedited persona prompt would otherwise override every persona
@@ -2099,8 +2122,7 @@ class ChristPortalApp {
         if (autoRead) this.autoReadResponses = autoRead.checked;
         const autoplay = document.getElementById('setting-autoplay-atmosphere');
         if (autoplay) this.autoplayAtmosphere = autoplay.checked;
-        this.savePersistedData();
-        this.showToast('Sanctuary settings saved.');
+        if (await this.savePersistedData()) this.showToast('Settings saved.');
       });
     }
   }
@@ -2183,12 +2205,15 @@ class ChristPortalApp {
   // ==========================================================================
   async loadPersistedData() {
     let raw = {};
-    if (window.christPortal?.storage) {
-      raw = (await window.christPortal.storage.get()) || {};
-    } else {
-      try {
-        raw = JSON.parse(localStorage.getItem('christ_portal_store') || '{}');
-      } catch (e) {}
+    try {
+      raw = window.christPortal?.storage
+        ? await window.christPortal.storage.get()
+        : JSON.parse(localStorage.getItem('christ_portal_store') || '{}');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid store');
+    } catch {
+      this.storageBlocked = true;
+      this.showToast('Could not read saved data. Saving is paused to protect your journal. Restart after checking storage.', 'error', 12000);
+      return;
     }
 
     const store = raw.appData || raw;
@@ -2272,7 +2297,7 @@ class ChristPortalApp {
     }
   }
 
-  savePersistedData() {
+  async savePersistedData() {
     const data = {
       conversationHistory: this.conversationHistory,
       candles: this.candles,
@@ -2290,10 +2315,17 @@ class ChristPortalApp {
       redLetterMode: this.redLetterMode
     };
 
-    if (window.christPortal?.storage) {
-      window.christPortal.storage.set('appData', data);
-    } else {
-      localStorage.setItem('christ_portal_store', JSON.stringify(data));
+    try {
+      if (this.storageBlocked) throw new Error('Storage unavailable');
+      if (window.christPortal?.storage) {
+        if (!await window.christPortal.storage.set('appData', data)) throw new Error('Write failed');
+      } else {
+        localStorage.setItem('christ_portal_store', JSON.stringify(data));
+      }
+      return true;
+    } catch {
+      this.showToast('Changes could not be saved. Keep this window open and check storage.', 'error', 7000);
+      return false;
     }
   }
 }

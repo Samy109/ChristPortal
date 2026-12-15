@@ -37,17 +37,22 @@ function loadStore() {
   try {
     if (fs.existsSync(storeFilePath)) {
       const data = fs.readFileSync(storeFilePath, 'utf-8');
-      return JSON.parse(data);
+      const store = JSON.parse(data);
+      if (!store || typeof store !== 'object' || Array.isArray(store)) throw new Error('Invalid store');
+      return store;
     }
   } catch (err) {
     console.error('Error reading store:', err);
+    throw new Error('Could not read the saved journal. The original file has been preserved.');
   }
   return {};
 }
 
 function saveStore(data) {
   try {
-    fs.writeFileSync(storeFilePath, JSON.stringify(data, null, 2), 'utf-8');
+    const next = storeFilePath + '.tmp';
+    fs.writeFileSync(next, JSON.stringify(data, null, 2), 'utf-8');
+    fs.renameSync(next, storeFilePath);
     return true;
   } catch (err) {
     console.error('Error saving store:', err);
